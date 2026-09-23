@@ -881,17 +881,18 @@ class QueueModule(Module):
             # Ignore any user commands
             raise TypeError("Command not being called in a guild context?")
 
-        # Get the guild
-        guild = await self.db.get_guild(interaction.guild.id)
-        if guild is None:
-            # Weird jank ass fallthrough for when a server has no config.
-            await interaction.response.send_message(
-                "There are 0 active mogi and 0 ful mogi.",
-                ephemeral=True,
-            )
-            return
+        # HACK: This command really shouldn't be takig this long?
+        await interaction.response.defer(thinking=True)
 
-        events = await self.db.list_events(guild.id, active=True)
+        try:
+            events = await self.db.list_events(interaction.guild.id, active=True)
+        except mogidb.ApiError as e:
+            if e.status_code == 404:
+                # The guild does not exist (not been configured)
+                # Show no events.
+                events = []
+            else:
+                raise
 
         # Skip empty events
         events = [event for event in events if len(event.players) > 0]
@@ -900,7 +901,7 @@ class QueueModule(Module):
         event_count = len(events)
         started_event_count = sum(1 for e in events if e.status == EventStatus.ONGOING)
 
-        message = f"There are {event_count} active mogi and {started_event_count} full mogi."
+        message = [f"There are {event_count} active mogi and {started_event_count} full mogi."]
 
         # Go into detail about each queue
         for event in events:
@@ -922,25 +923,26 @@ class QueueModule(Module):
                     status_icon = ""
 
             # Create queue information
-            message += (
+            message.append(
                 f"\n\n{status_icon}{channel.mention} ({channel.name})"
                 f" - {player_count}/{max_player_count}"
             )
 
             if event.gathered_at is not None:
-                message += f" <t:{math.trunc(event.gathered_at.timestamp())}:R>";
-            message += "\n"
+                message.append(f" <t:{math.trunc(event.gathered_at.timestamp())}:R>")
+            message.append("\n")
 
             for i, player in enumerate(event.players):
                 mention = await self.mention(player.user)
 
                 if i > 0:
-                    message += f", {mention}"
+                    message.append(f", {mention}")
                 else:
-                    message += f"{mention}"
+                    message.append(f"{mention}")
 
-        await interaction.response.send_message(
-            message, allowed_mentions=AllowedMentions.none()
+        await interaction.followup.send(
+            "".join(message),
+            allowed_mentions=AllowedMentions.none(),
         )
 
 
