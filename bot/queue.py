@@ -387,9 +387,11 @@ class QueueModule(Module):
             self.db,
             event,
             flavor=flavor_text,
-            timeout=120,
+            vote_time=120,
             votes_needed=event.room.votes_required,
         )
+
+        view.start_deadline()
         await view.update()
 
         view.message = await channel.send(

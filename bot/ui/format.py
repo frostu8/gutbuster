@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import math
 import random
@@ -233,7 +234,9 @@ class FormatVote(ui.LayoutView):
     votes_needed: int
 
     selected_format: EventFormat | None = None
-    timeout_time: datetime
+
+    _deadline: datetime
+    _deadline_task: asyncio.Task[None] | None
 
     def __init__(
         self,
@@ -242,11 +245,12 @@ class FormatVote(ui.LayoutView):
         db: mogidb.Client,
         event: Event,
         *,
-        timeout: float = 120,
+        vote_time: float = 120,
         flavor: str | None = None,
         votes_needed: int = 4,
     ):
-        super().__init__(timeout=timeout)
+        # The view must not timeout before the expiry time.
+        super().__init__(timeout=vote_time + 60)
         self.client = client
         self.config = config
         self.db = db
@@ -260,7 +264,8 @@ class FormatVote(ui.LayoutView):
         # Retain inital player list
         self.initial_players = [p.user.id for p in event.players]
 
-        self.timeout_time = datetime.now(UTC) + timedelta(seconds=timeout)
+        self._deadline = datetime.now(UTC) + timedelta(seconds=vote_time)
+        self._deadline_task = None
 
         if not event.room:
             raise ValueError("Expected event to have rooms embedded.")
@@ -274,6 +279,23 @@ class FormatVote(ui.LayoutView):
         allowed_mentions = AllowedMentions.none()
         allowed_mentions.users = [discord.Object(p.user.discord_user_id) for p in self.event.players if p.user.discord_user_id]
         return allowed_mentions
+
+    def start_deadline(self) -> None:
+        if self._deadline_task is not None:
+            self._deadline_task.cancel()
+        self._deadline_task = asyncio.create_task(self._run_deadline())
+
+    def _cancel_deadline(self) -> None:
+        if self._deadline_task is not None and not self._deadline_task.done():
+            self._deadline_task.cancel()
+
+    async def _run_deadline(self) -> None:
+        now = datetime.now(UTC)
+        remaining = (self._deadline - now).total_seconds()
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+
+        await self.close_vote()
 
     async def update(self) -> None:
         header = ""
@@ -302,7 +324,7 @@ class FormatVote(ui.LayoutView):
         if self.selected_format is None:
             header += (
                 f"\n\nMogi has gathered. Vote for a format."
-                f"\nVoting ends when a format gets 4 votes, or <t:{math.trunc(self.timeout_time.timestamp())}:R>"
+                f"\nVoting ends when a format gets 4 votes, or <t:{math.trunc(self._deadline.timestamp())}:R>"
             )
         else:
             header += (
@@ -384,7 +406,11 @@ class FormatVote(ui.LayoutView):
             )
 
     async def on_timeout(self) -> None:
-        await self.close_vote()
+        if self.selected_format is None:
+            logger.warning("FormatVote deadline task ended unexpectedly; closing vote via view timeout")
+
+            self._cancel_deadline()
+            await self.close_vote()
 
     async def vote(self, interaction: discord.Interaction, format: EventFormat):
         assert self.event.room
@@ -446,6 +472,7 @@ class FormatVote(ui.LayoutView):
                 should_close = True
 
         if should_close:
+            self._cancel_deadline()
             await self.close_vote()
 
         # Redisplay modal
