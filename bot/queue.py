@@ -7,6 +7,7 @@ from copy import copy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import ceil
+from typing import ClassVar
 
 import discord
 from discord import AllowedMentions, TextChannel, app_commands
@@ -51,161 +52,41 @@ class PingResult:
     allowed_mentions: AllowedMentions = dataclasses.field(default_factory=AllowedMentions.none)
 
 
-class UserActivity:
-    """
-    Tracks the activity of users by channel.
-    """
-
-    db: mogidb.Client
-    client: discord.Client
-
-    channel: discord.TextChannel
-    member: discord.Member
-
-    warning_task: asyncio.Task[None] | None
-    drop_task: asyncio.Task[None] | None
-
-    def __init__(self, db: mogidb.Client, client: discord.Client, channel: discord.TextChannel, member: discord.Member):
-        self.db = db
-        self.client = client
-
-        self.channel = channel
-        self.member = member
-
-        self.warning_task = None
-        self.drop_task = None
-
-        self.task = None
-
-    async def touch(self, *, member: discord.Member | None = None):
-        """
-        Notifies that there was a change in the player's activity.
-        """
-
-        # Cancel current wait task
-        if self.warning_task:
-            self.warning_task.cancel()
-        if self.drop_task:
-            self.drop_task.cancel()
-
-        if member:
-            self.member = member
-
-        now = datetime.now(UTC)
-
-        # Fetch room from db
-        guild_id = self.channel.guild.id
-        assert guild_id is not None
-
-        room = await self.db.get_room(guild_id, self.channel.id)
-        if room is None:
-            return
-
-        drop_time = None
-        if room.inactivity_drop_after > 0:
-            drop_time = now + timedelta(seconds=room.inactivity_drop_after)
-            self.drop_task = asyncio.create_task(self._drop(drop_time))
-
-        if drop_time and room.inactivity_warning_after > 0:
-            warning_time = now + timedelta(seconds=room.inactivity_warning_after)
-            self.warning_task = asyncio.create_task(self._warning(warning_time, drop_time))
-
-    async def _warning(self, warning_time: datetime, drop_time: datetime):
-        now = datetime.now(UTC)
-
-        # waiting time
-        await asyncio.sleep(max((warning_time - now).seconds, 0))
-
-        now = datetime.now(UTC)
-
-        if drop_time > now:
-            # Fetch the user from the database
-            user = await upsert_user(self.member, self.db)
-
-            # Get the guild
-            guild = await self.db.get_guild(self.channel.guild.id)
-            if guild is None:
-                # If the guild doesn't exist, there isn't anything setup.
-                return
-
-            # Find the event
-            events = await self.db.list_events(guild.id, active=True, user_id=user.id)
-            try:
-                event = next(e for e in events if e.room and e.room.id == self.channel.id)
-                should_warn = event.status == EventStatus.LFG
-            except StopIteration:
-                # User left event, no need to warn
-                should_warn = False
-
-            if should_warn:
-                minutes = ceil((drop_time - now).seconds / 60)
-
-                time_str = str(minutes)
-                if minutes == 1:
-                    time_str += " minute"
-                else:
-                    time_str += " minutes"
-
-                await self.channel.send(
-                    f"{self.member.mention}, please type something within {time_str} to keep your spot in the mogi",
-                )
-
-    async def _drop(self, drop_time: datetime):
-        now = datetime.now(UTC)
-
-        # waiting time
-        await asyncio.sleep(max((drop_time - now).seconds, 0))
-
-        # Fetch the user from the database
-        user = await upsert_user(self.member, self.db)
-
-        # Get the guild
-        guild = await self.db.get_guild(self.channel.guild.id)
-        if guild is None:
-            # If the guild doesn't exist, there isn't anything setup.
-            return
-
-        # Find the event
-        events = await self.db.list_events(guild.id, active=True, user_id=user.id)
-        try:
-            event = next(e for e in events if e.room and e.room.id == self.channel.id)
-        except StopIteration:
-            # User left event, nothing to do.
-            return
-
-        assert event.room
-
-        if event.status != EventStatus.LFG:
-            # Nothing to do, event is no longer LFG
-            return
-
-        # Leave event
-        event = await self.db.leave_event(guild.id, event.room.id, event.id, user.id)
-        await self.channel.send(
-            f"{self.member.display_name} has dropped from the mogi"
-            f" due to inactivity -- {len(event.players)} players",
-        )
-
-
 class ActivityTracker:
+    """
+    Tracks the activity of users in channels.
+
+    Every SWEEP_INTERVAL seconds, the activity tracker will check all profiled
+    users for inactivity and deliver responses accordingly.
+    """
+
     db: mogidb.Client
     client: discord.Client
 
-    users: dict[tuple[int, int], UserActivity]
+    SWEEP_INTERVAL: ClassVar[float] = 30.0
+
+    # (channel_id, discord_user_id) -> last activity timestamp
+    _last_active: dict[tuple[int, int], datetime]
+    # (channel_id, discord_user_id) of players already sent an inactivity warning
+    _warned: set[tuple[int, int]]
+
+    _sweep_task: asyncio.Task[None] | None
 
     def __init__(self, db: mogidb.Client, client: discord.Client):
         self.db = db
         self.client = client
+        self._last_active = {}
+        self._warned = set()
+        self._sweep_task = None
 
-        self.users = {}
+    def _touch(self, channel: discord.TextChannel, member: discord.Member):
+        key = (channel.id, member.id)
+        self._last_active[key] = datetime.now(UTC)
+        self._warned.discard(key)
 
-    async def _process(self, channel: discord.TextChannel, member: discord.Member):
-        # Find activity of user
-        if (channel.id, member.id) not in self.users:
-            self.users[(channel.id, member.id)] = UserActivity(self.db, self.client, channel, member)
-
-        activity = self.users[(channel.id, member.id)]
-        await activity.touch(member=member)
+        if self._sweep_task is None or self._sweep_task.done():
+            # Spin up sweep task lazily
+            self._sweep_task = asyncio.create_task(self._sweep_loop())
 
     async def on_message(self, message: discord.Message):
         if not isinstance(message.channel, discord.TextChannel):
@@ -216,7 +97,7 @@ class ActivityTracker:
         if message.author.bot:
             return
 
-        await self._process(message.channel, message.author)
+        self._touch(message.channel, message.author)
 
     async def on_interaction(self, interaction: discord.Interaction):
         if not isinstance(interaction.channel, discord.TextChannel):
@@ -227,7 +108,114 @@ class ActivityTracker:
         if interaction.user.bot:
             return
 
-        await self._process(interaction.channel, interaction.user)
+        self._touch(interaction.channel, interaction.user)
+
+    async def _sweep_loop(self):
+        while True:
+            await asyncio.sleep(self.SWEEP_INTERVAL)
+            try:
+                await self._sweep()
+            except Exception:
+                logger.exception("Inactivity sweep failed")
+
+    async def _sweep(self):
+        if not self._last_active:
+            return
+
+        # Group tracked users by channel
+        channels: dict[int, set[int]] = {}
+        for channel_id, user_id in self._last_active:
+            channels.setdefault(channel_id, set()).add(user_id)
+
+        now = datetime.now(UTC)
+
+        for channel_id, discord_ids in channels.items():
+            channel = self.client.get_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel):
+                continue
+
+            # Get room from db
+            room = await self.db.get_room(channel.guild.id, channel_id)
+            if room is None or not room.enabled:
+                # The room might have been removed or disabled, clear the
+                # tracked users.
+                for uid in discord_ids:
+                    self._remove_user(channel_id, uid)
+
+                continue
+
+            warn_after = room.inactivity_warning_after
+            drop_after = room.inactivity_drop_after
+            if drop_after <= 0:
+                continue
+
+            assert room.guild
+
+            # Get the current event
+            event = await self.db.get_current_event(room.guild.id, room.id)
+            # Only events that are LFG track activity
+            if event is None or event.status != EventStatus.LFG:
+                for uid in discord_ids:
+                    self._remove_user(channel_id, uid)
+                continue
+
+            queued = {
+                p.user.discord_user_id: p.user
+                for p in event.players
+                if p.user.discord_user_id is not None
+            }
+
+            for uid in discord_ids:
+                key = (channel_id, uid)
+
+                if uid not in queued:
+                    self._remove_user(channel_id, uid)
+                    continue
+
+                idle = (now - self._last_active[key]).total_seconds()
+
+                if idle >= drop_after:
+                    member = channel.guild.get_member(uid)
+                    event = await self.db.leave_event(
+                        room.guild.id, room.id, event.id, queued[uid].id
+                    )
+                    name = member.display_name if member else queued[uid].display_name
+
+                    await channel.send(
+                        f"{name} has dropped from the mogi"
+                        f" due to inactivity -- {len(event.players)} players",
+                    )
+
+                    self._remove_user(channel_id, uid)
+
+                    # Update stale cache for remaining users.
+                    queued = {
+                        p.user.discord_user_id: p.user
+                        for p in event.players
+                        if p.user.discord_user_id is not None
+                    }
+                elif (
+                    warn_after > 0
+                    and idle >= warn_after
+                    and key not in self._warned
+                ):
+                    member = self.client.get_user(uid)
+                    if member is None:
+                        member = await self.client.fetch_user(uid)
+
+                    mention = member.mention if member else f"@{queued[uid].display_name}"
+
+                    minutes = ceil((drop_after - idle) / 60)
+                    time_str = f"{minutes} minute" if minutes == 1 else f"{minutes} minutes"
+
+                    await channel.send(
+                        f"{mention}, please type something within {time_str} to keep your spot in the mogi",
+                    )
+                    self._warned.add(key)
+
+    def _remove_user(self, channel_id: int, user_id: int):
+        self._last_active.pop((channel_id, user_id), None)
+        self._warned.discard((channel_id, user_id))
 
 
 class QueueModule(Module):
