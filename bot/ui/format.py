@@ -295,7 +295,9 @@ class FormatVote(ui.LayoutView):
         if remaining > 0:
             await asyncio.sleep(remaining)
 
-        await self.close_vote()
+        # Skip deadline cancelling (that of course cancels the thread we are
+        # running this in)
+        await self._close_vote()
 
     async def update(self) -> None:
         header = ""
@@ -345,6 +347,11 @@ class FormatVote(ui.LayoutView):
         This also calls `stop` to disable further interactions.
         """
 
+        # Cancel deadline if this is being run externally
+        self._cancel_deadline()
+        await self._close_vote()
+
+    async def _close_vote(self) -> None:
         assert self.event.room
         assert self.event.room.guild
 
@@ -408,8 +415,6 @@ class FormatVote(ui.LayoutView):
     async def on_timeout(self) -> None:
         if self.selected_format is None:
             logger.warning("FormatVote deadline task ended unexpectedly; closing vote via view timeout")
-
-            self._cancel_deadline()
             await self.close_vote()
 
     async def vote(self, interaction: discord.Interaction, format: EventFormat):
@@ -472,7 +477,6 @@ class FormatVote(ui.LayoutView):
                 should_close = True
 
         if should_close:
-            self._cancel_deadline()
             await self.close_vote()
 
         # Redisplay modal
