@@ -79,6 +79,23 @@ class ActivityTracker:
         self._warned = set()
         self._sweep_task = None
 
+    def seed(self, channel_id: int, user_ids: set[int], *, at: datetime | None = None):
+        """
+        Seeds activity timestamps for users.
+
+        This is primarily to restart activity tracking for users that are in an
+        LFG event. Users already tracked keep their existing last interaction
+        timestamp, and the warned set is left untouched.
+        """
+        if at is None:
+            at = datetime.now(UTC)
+
+        for user_id in user_ids:
+            self._last_active.setdefault((channel_id, user_id), at)
+
+        if self._sweep_task is None or self._sweep_task.done():
+            self._sweep_task = asyncio.create_task(self._sweep_loop())
+
     def _touch(self, channel: discord.TextChannel, member: discord.Member):
         key = (channel.id, member.id)
         self._last_active[key] = datetime.now(UTC)
@@ -282,6 +299,30 @@ class QueueModule(Module):
 
         self.command_drop = next(c for c in commands if c.name == "d")
         self.command_can = next(c for c in commands if c.name == "c")
+
+    async def on_ready(self):
+        for guild in self.client.guilds:
+            try:
+                events = await self.db.list_events(guild.id, active=True)
+            except mogidb.ApiError as e:
+                if e.status_code == 404:
+                    # Guild has not been initialized
+                    continue
+                raise
+
+            for event in events:
+                if event.status != EventStatus.LFG:
+                    continue
+                if not isinstance(event.room, Room):
+                    continue
+
+                queued = {
+                    p.user.discord_user_id
+                    for p in event.players
+                    if p.user.discord_user_id is not None
+                }
+                if queued:
+                    self.activity.seed(event.room.id, queued)
 
     async def on_message(self, message: discord.Message):
         await self.activity.on_message(message)
