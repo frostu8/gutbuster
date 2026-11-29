@@ -25,6 +25,7 @@ class UpdateRoomOptions:
     inactivity_drop_after: int | None | Unset = UNSET
     role_blacklist: list[int] | None | Unset = UNSET
     role_whitelist: list[int] | None | Unset = UNSET
+    role_mentions: list[int] | None | Unset = UNSET
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)

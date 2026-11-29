@@ -179,6 +179,19 @@ class RoomConfigContainer(ui.Container):
             "whitelist role."
         )
 
+        # == ROLES TO MENTION ==
+        content += "\n\n**Roles to mention** <> "
+        if settings.role_mentions is None:
+            assert guild_settings.role_mentions is not None
+            content += f"*{role_list(role_map[id] for id in guild_settings.role_mentions)}*"
+        else:
+            content += role_list(role_map[id] for id in settings.role_mentions)
+
+        content += (
+            "\nThese roles will be mentioned when a user runs /ping. "
+            "If empty, Gutbuster will try to mention all whitelist roles."
+        )
+
         self.add_item(ui.TextDisplay(content))
 
         if len(self.room.formats) > 0:
@@ -359,6 +372,54 @@ class RoleBlacklistModal(BaseRoleModal, title="Role blacklist"):
     @override
     def label(self) -> str:
         return "Blacklist"
+
+
+class RoleMentionsModal(BaseRoleModal, title="Roles to mention"):
+    def __init__(self, channel: discord.TextChannel, room: Room, db: mogidb.Client, *, timeout: float | None = 180):
+        super().__init__(channel, room, db, timeout=timeout)
+        assert isinstance(self._roles.component, ui.RoleSelect)
+
+        # Get roles initializer
+        role_map = {role.id: role for role in self.channel.guild.roles}
+
+        mentions = self.room.settings.role_mentions or []
+        mentions = [role_map[id] for id in mentions]
+
+        self._roles.component.default_values = mentions
+
+    @override
+    async def on_submit(self, interaction: discord.Interaction):
+        assert self.room.guild
+
+        # Get role ids
+        new_mentions = [role.id for role in self.roles]
+
+        # Push to server
+        self.room = await self.db.update_room(
+            self.room.guild.id,
+            self.room.id,
+            options=UpdateRoomOptions(role_mentions=new_mentions),
+        )
+
+        view = RoomConfigView(self.channel, self.room)
+        await interaction.response.send_message(
+            view=view,
+            allowed_mentions=AllowedMentions.none(),
+            ephemeral=True,
+        )
+
+    @property
+    @override
+    def description(self) -> str:
+        return (
+            f"*Editing room {self.channel.mention}'s roles to mention.*\n"
+            "These roles will be mentioned when a user runs /ping. "
+            "If empty, Gutbuster will try to mention all whitelist roles."
+        )
+
+    @override
+    def label(self) -> str:
+        return "Roles to mention"
 
 
 TEAM_MODE_DESCRIPTION: Final = {

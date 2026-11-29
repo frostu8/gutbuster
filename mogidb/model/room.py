@@ -112,5 +112,13 @@ class Room:
             return settings.role_blacklist
         else:
             return []
+
+    @property
+    def role_mentions(self) -> list[int]:
+        settings = self._settings()
+        if settings.role_mentions is not None:
+            return settings.role_mentions
+        else:
+            return []
     
     

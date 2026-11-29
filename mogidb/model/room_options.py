@@ -38,6 +38,7 @@ class RoomOptions:
 
             By default, this is empty. Members with *any* of these roles are
             not permitted to /c in the room.
+        role_mentions: The roles to mention when /ping is run.
     """
 
     players_required: int | None = None
@@ -49,6 +50,7 @@ class RoomOptions:
     inactivity_drop_after: int | None = None
     role_whitelist: list[int] | None = None
     role_blacklist: list[int] | None = None
+    role_mentions: list[int] | None = None
 
     def merge(self, other: RoomOptions) -> RoomOptions:
         """

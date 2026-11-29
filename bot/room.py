@@ -10,6 +10,7 @@ from bot.ui.room import (
     FormatDefaults,
     FormatModal,
     RoleBlacklistModal,
+    RoleMentionsModal,
     RoleWhitelistModal,
     RoomConfigView,
 )
@@ -207,6 +208,7 @@ class OptionName(IntEnum):
     FORMAT_SELECTION_MODE = 7
     ROLE_WHITELIST = 8
     ROLE_BLACKLIST = 9
+    ROLE_MENTIONS = 10
 
     def __str__(self) -> str:
         match self.value:
@@ -228,6 +230,8 @@ class OptionName(IntEnum):
                 return "Role whitelist"
             case self.ROLE_BLACKLIST:
                 return "Role blacklist"
+            case self.ROLE_MENTIONS:
+                return "Roles to mention"
             case _:
                 raise ValueError("Invalid value for ConfigOption")
 
@@ -421,6 +425,8 @@ class RoomConfigModule(
             options.role_blacklist = None
         if name == OptionName.ROLE_WHITELIST:
             options.role_whitelist = None
+        if name == OptionName.ROLE_MENTIONS:
+            options.role_mentions = None
             
         room = await self.db.update_room(guild.id, room.id, options=options)
 
@@ -493,6 +499,39 @@ class RoomConfigModule(
             return
 
         await interaction.response.send_modal(RoleBlacklistModal(interaction.channel, room, self.db))
+
+    @app_commands.command(name="mentions", description="Edit the roles to mention")
+    async def mentions(self, interaction: discord.Interaction) -> None:
+        """
+        The /config mentions command.
+
+        Edits the roles to mention when a user runs /ping.
+        """
+
+        assert interaction.guild
+        assert self.command_enable
+
+        if not isinstance(interaction.channel, discord.TextChannel):
+            await interaction.response.send_message(
+                "This channel cannot be used to run mogis!",
+            )
+            return
+
+        # Get or create guild
+        guild = await self.db.get_guild(interaction.guild.id)
+        if guild is None:
+            guild = await self.db.create_guild(interaction.guild.id)
+
+        # Fetch room, and check if it's enabled
+        room = await self.db.get_room(guild.id, interaction.channel.id)
+        if room is None or not room.enabled:
+            await interaction.response.send_message(
+                "This channel has not been enabled."
+                f" Try {self.command_enable.mention}ing the channel first.",
+            )
+            return
+
+        await interaction.response.send_modal(RoleMentionsModal(interaction.channel, room, self.db))
 
 class FormatConfigModule(
     GroupModule,

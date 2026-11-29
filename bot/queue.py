@@ -379,10 +379,9 @@ class QueueModule(Module):
         content = ""
         mention_roles: list[discord.Role] = []
 
-        # Follow the rules:
-        # 1. Is a whitelist defined? Ping those guys.
-        if len(room.role_whitelist) > 0:
-            for i, role_id in enumerate(room.role_whitelist):
+        def do_roles(role_ids: list[int]):
+            nonlocal role_map, content, mention_roles
+            for i, role_id in enumerate(role_ids):
                 role = role_map[role_id]
                 mention_roles.append(role)
 
@@ -390,7 +389,16 @@ class QueueModule(Module):
                     content += f" {role.mention}"
                 else:
                     content += role.mention
-        # 2. Fall through, don't ping ANYONE!!!
+
+        # Follow the rules:
+        # 1. Is a role mentions list defined? System admins want us to
+        # explicitly ping these guys, so lets do that.
+        if len(room.role_mentions) > 0:
+            do_roles(room.role_mentions)
+        # 2. Is a whitelist defined? Ping those guys.
+        elif len(room.role_whitelist) > 0:
+            do_roles(room.role_whitelist)
+        # 3. Fall through, don't ping ANYONE!!!
         else:
             return None
 
