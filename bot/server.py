@@ -153,7 +153,7 @@ class ServerModule(
         for server in guild.servers:
             # Check canonical name
             if server.remote == ip_or_label:
-                to_remove.add(server)
+                to_remove.add(server.id)
 
             # Check IP name
             # NOTE: MogiDB only presents canonical names, but this might come
@@ -165,11 +165,11 @@ class ServerModule(
             # /remove removes one matched label or many ip matches
             if server.label == ip_or_label:
                 to_remove.clear()
-                to_remove.add(server)
+                to_remove.add(server.id)
                 break
 
-        for server in to_remove:
-            await self.db.delete_server(guild.id, server.id)
+        for server_id in to_remove:
+            await self.db.delete_server(guild.id, server_id)
 
         # Update persistent views
         await self.update_persistent(guild)
